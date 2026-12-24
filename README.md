@@ -216,7 +216,7 @@ cd mern-starter
    ```env
    PORT=5000
    MONGO_URI=mongodb://127.0.0.1:27017/shopkart
-   JWT_SECRET=shopkart_super_secret_jwt_key_2026_secure
+   JWT_SECRET=   # required: node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
    NODE_ENV=development
    FRONTEND_URL=http://localhost:5173
    RAZORPAY_KEY_ID=rzp_test_yourKeyIdHere

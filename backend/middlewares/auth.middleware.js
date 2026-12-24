@@ -1,5 +1,6 @@
 const jwt = require("jsonwebtoken");
 const Customer = require("../models/customer.model");
+const { getJwtSecret } = require("../utils/secrets");
 
 const authMiddleware = async (req, res, next) => {
   try {
@@ -13,12 +14,10 @@ const authMiddleware = async (req, res, next) => {
     }
 
     // Verify token
+    const secret = getJwtSecret();
     let decoded;
     try {
-      decoded = jwt.verify(
-        token,
-        process.env.JWT_SECRET || "default_shopkart_jwt_secret"
-      );
+      decoded = jwt.verify(token, secret);
     } catch (err) {
       return res.status(401).json({
         success: false,

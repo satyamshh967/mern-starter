@@ -1,9 +1,10 @@
 const jwt = require("jsonwebtoken");
+const { getJwtSecret } = require("./secrets");
 
 const generateToken = (customerId) => {
   return jwt.sign(
     { id: customerId },
-    process.env.JWT_SECRET || "default_shopkart_jwt_secret",
+    getJwtSecret(),
     {
       expiresIn: "7d",
     }

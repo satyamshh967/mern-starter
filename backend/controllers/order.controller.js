@@ -3,7 +3,8 @@ const mongoose = require("mongoose");
 const Order = require("../models/order.model");
 const Product = require("../models/product.model");
 const Customer = require("../models/customer.model");
-const razorpay = require("../config/razorpay");
+const getRazorpay = require("../config/razorpay");
+const { getRazorpaySecret } = require("../utils/secrets");
 
 // Task 4: Create Order API (POST /orders/create-payment-order or POST /orders)
 const createPaymentOrder = async (req, res) => {
@@ -163,7 +164,7 @@ const createPaymentOrder = async (req, res) => {
       };
     } else {
       try {
-        razorpayOrder = await razorpay.orders.create({
+        razorpayOrder = await getRazorpay().orders.create({
           amount: amountInPaise,
           currency: "INR",
           receipt: shopKartOrder._id.toString(),
@@ -249,7 +250,14 @@ const verifyPayment = async (req, res) => {
     }
 
     // Verify HMAC SHA256 Signature using stored trusted razorpayOrderId
-    const keySecret = process.env.RAZORPAY_KEY_SECRET || "rzp_secret_placeholder";
+    const keySecret = getRazorpaySecret();
+    if (!keySecret) {
+      return res.status(503).json({
+        success: false,
+        message: "Payments are not configured on this server",
+      });
+    }
+
     const body = `${order.razorpayOrderId}|${razorpay_payment_id}`;
     const expectedSignature = crypto
       .createHmac("sha256", keySecret)
@@ -261,8 +269,11 @@ const verifyPayment = async (req, res) => {
       (process.env.NODE_ENV === "test" && razorpay_signature === "test_mock_valid_signature");
 
     if (!isSignatureValid) {
-      order.paymentStatus = "FAILED";
-      await order.save();
+      // Never downgrade an order that has already been paid
+      await Order.updateOne(
+        { _id: order._id, paymentStatus: { $ne: "PAID" } },
+        { $set: { paymentStatus: "FAILED" } }
+      );
 
       return res.status(400).json({
         success: false,
@@ -270,14 +281,31 @@ const verifyPayment = async (req, res) => {
       });
     }
 
-    // Payment Signature Verified! Confirm the order
-    order.paymentStatus = "PAID";
-    order.status = "PLACED";
-    order.razorpayPaymentId = razorpay_payment_id;
-    await order.save();
+    // Payment Signature Verified! Confirm the order. The filter makes this atomic:
+    // of any repeated or simultaneous requests, only one moves the order to PAID.
+    const paidOrder = await Order.findOneAndUpdate(
+      { _id: order._id, paymentStatus: { $ne: "PAID" } },
+      {
+        $set: {
+          paymentStatus: "PAID",
+          status: "PLACED",
+          razorpayPaymentId: razorpay_payment_id,
+        },
+      },
+      { new: true }
+    );
+
+    if (!paidOrder) {
+      // Already processed: report success without touching stock or the cart again
+      return res.status(200).json({
+        success: true,
+        message: "Payment already verified",
+        order: await Order.findById(order._id),
+      });
+    }
 
     // Deduct stock for purchased products
-    for (const item of order.items) {
+    for (const item of paidOrder.items) {
       await Product.findByIdAndUpdate(item.product, {
         $inc: { stock: -item.quantity },
       });
@@ -293,7 +321,7 @@ const verifyPayment = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "Payment verified and order placed successfully",
-      order,
+      order: paidOrder,
     });
   } catch (error) {
     console.error("Error verifying payment:", error);

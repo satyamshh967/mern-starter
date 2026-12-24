@@ -224,7 +224,7 @@ describe("Lab 06: Checkout & Orders APIs", () => {
 
   describe("POST /orders/verify-payment", () => {
     let testOrder;
-    const keySecret = process.env.RAZORPAY_KEY_SECRET || "rzp_secret_placeholder";
+    const keySecret = process.env.RAZORPAY_KEY_SECRET;
 
     beforeEach(async () => {
       await request(app).post(`/cart/${product1Id}`).set("Cookie", authCookie);
@@ -293,6 +293,90 @@ describe("Lab 06: Checkout & Orders APIs", () => {
       // Verify stock decremented by 1
       const stockAfter = (await Product.findById(product1Id)).stock;
       expect(stockAfter).toBe(stockBefore - 1);
+    });
+
+    it("should refuse to verify payments when no Razorpay secret is configured (503)", async () => {
+      const saved = process.env.RAZORPAY_KEY_SECRET;
+      delete process.env.RAZORPAY_KEY_SECRET;
+      try {
+        const forged = crypto
+          .createHmac("sha256", "rzp_secret_placeholder")
+          .update(`${testOrder.razorpayOrderId}|pay_forged`)
+          .digest("hex");
+        const res = await request(app)
+          .post("/orders/verify-payment")
+          .set("Cookie", authCookie)
+          .send({
+            shopKartOrderId: testOrder.shopKartOrderId,
+            razorpay_order_id: testOrder.razorpayOrderId,
+            razorpay_payment_id: "pay_forged",
+            razorpay_signature: forged,
+          });
+
+        expect(res.status).toBe(503);
+        expect((await Order.findById(testOrder.shopKartOrderId)).paymentStatus).toBe("PENDING");
+      } finally {
+        process.env.RAZORPAY_KEY_SECRET = saved;
+      }
+    });
+
+    describe("repeated verification of the same payment", () => {
+      const paymentId = "pay_testRepeat123456";
+
+      const verify = (signature) =>
+        request(app)
+          .post("/orders/verify-payment")
+          .set("Cookie", authCookie)
+          .send({
+            shopKartOrderId: testOrder.shopKartOrderId,
+            razorpay_order_id: testOrder.razorpayOrderId,
+            razorpay_payment_id: paymentId,
+            razorpay_signature:
+              signature ||
+              crypto
+                .createHmac("sha256", keySecret)
+                .update(`${testOrder.razorpayOrderId}|${paymentId}`)
+                .digest("hex"),
+          });
+
+      const stock = async () => (await Product.findById(product1Id)).stock;
+
+      it("should deduct stock only once when the request is replayed", async () => {
+        const before = await stock();
+        expect((await verify()).status).toBe(200);
+
+        const replay = await verify();
+        expect(replay.status).toBe(200);
+        expect(replay.body.order.paymentStatus).toBe("PAID");
+        expect(await stock()).toBe(before - 1);
+      });
+
+      it("should deduct stock only once when requests arrive at the same time", async () => {
+        const before = await stock();
+        const results = await Promise.all([verify(), verify(), verify(), verify(), verify()]);
+
+        expect(results.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+        expect(await stock()).toBe(before - 1);
+      });
+
+      it("should not empty a new cart when an old payment is replayed", async () => {
+        await verify();
+        await request(app).post(`/cart/${product2Id}`).set("Cookie", authCookie);
+        await verify();
+
+        const cartRes = await request(app).get("/cart").set("Cookie", authCookie);
+        expect(cartRes.body.cart.length).toBe(1);
+      });
+
+      it("should keep a paid order PAID when a bad signature arrives later", async () => {
+        const before = await stock();
+        await verify();
+        expect((await verify("invalid_signature_hash")).status).toBe(400);
+        expect((await Order.findById(testOrder.shopKartOrderId)).paymentStatus).toBe("PAID");
+
+        await verify();
+        expect(await stock()).toBe(before - 1);
+      });
     });
   });
 
